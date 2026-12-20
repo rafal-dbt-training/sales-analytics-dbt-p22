@@ -2,7 +2,7 @@ version: 2
 
 sources:
   - name: sales_raw
-    database: TRAINING_DB
+    database: A41_P22_DB
     schema: RAW
 
     tables:
