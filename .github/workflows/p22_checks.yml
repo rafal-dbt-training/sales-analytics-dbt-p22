@@ -1,0 +1,123 @@
+name: P22 isolated checks
+on:
+  push:
+    branches: [probe/isolated-p22]
+    paths: [.github/workflows/p22_checks.yml]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  boundaries:
+    if: github.repository == 'rafal-dbt-training/sales-analytics-dbt-p22' && github.actor == 'RafalDC'
+    runs-on: ubuntu-latest
+    environment: ci
+    timeout-minutes: 8
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_ROLE: TRAINING_CI_ROLE_P22
+      SNOWFLAKE_WAREHOUSE: A41_P22_WH
+      SNOWFLAKE_DATABASE: A41_P22_DB
+      SNOWFLAKE_SCHEMA: CI_P22
+      PARTICIPANT_ID: ${{ vars.PARTICIPANT_ID }}
+      DBT_OBJECT: A41_P22_DB.CI_P22.SALES_ANALYTICS_CI
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Validate isolated documentation and file copies
+        run: |
+          set -euo pipefail
+          test "$PARTICIPANT_ID" = P22
+          python3 -m venv "$RUNNER_TEMP/yaml"
+          source "$RUNNER_TEMP/yaml/bin/activate"
+          python -m pip install --quiet --disable-pip-version-check PyYAML==6.0.3
+          python - <<'PY'
+          import sys, tempfile, os
+          from pathlib import Path
+          import subprocess
+          sys.path.insert(0, str(Path('ci').resolve()))
+          import check
+          check.refunds = True
+          root = Path.cwd()
+          with tempfile.TemporaryDirectory() as td:
+              base = '0aa0ead95b875b2771dcd82b662248226ce87544'
+              current = '687695f4f1a77ced0f9890a393ff109c4cbf9661'
+              def git(*args):
+                  return subprocess.check_output(['git', *args])
+              assert git('rev-parse', 'HEAD^').decode().strip() == current
+              assert git('rev-parse', 'HEAD^^').decode().strip() == base
+              files = git('diff','--name-only',base,current).decode().splitlines()
+              files = [f for f in files if not f.endswith('/.folder')]
+              assert len(files) == 6 and all(f.startswith(('models/', 'tests/')) for f in files)
+              dest = Path(td)/'restore'
+              subprocess.run(['tar','-x','-C',td],input=git('archive',base),check=True)
+              check.refunds = False
+              os.chdir(td)
+              check.documentation()
+              check.refunds = True
+              def transfer():
+                  if any(Path(f).exists() for f in files):
+                      return False
+                  for f in files:
+                      Path(f).parent.mkdir(parents=True,exist_ok=True)
+                      with open(f,'xb') as out:
+                          out.write((root/f).read_bytes())
+                  return True
+              conflict = Path(files[0])
+              conflict.parent.mkdir(parents=True,exist_ok=True)
+              conflict.write_text('local')
+              assert not transfer() and conflict.read_text()=='local'
+              assert not any(Path(f).exists() for f in files[1:])
+              conflict.rename(dest)
+              assert transfer() and all(Path(f).read_bytes()==(root/f).read_bytes() for f in files)
+              assert dest.read_text()=='local'
+              print('Base verified, collision stopped, six files recovered')
+              check.documentation()
+              for file in ('models/exposures.yml','models/marts/net.yml'):
+                  p = Path(file)
+                  original = p.read_text()
+                  for tag, text in [('absent',None),('empty',''),('duplicate',original+'\nversion: 2\n'),('hole','___'),('syntax','version: [')]:
+                      if text is None:
+                          p.unlink()
+                      else:
+                          p.write_text(text)
+                      try:
+                          check.documentation()
+                      except SystemExit as exc:
+                          assert file in str(exc)
+                          print(file, tag, 'STOP')
+                      else:
+                          raise RuntimeError(tag)
+                      p.write_text(original)
+                      check.documentation()
+              print('Documentation restored')
+              os.chdir(root)
+          PY
+      - uses: snowflakedb/snowflake-actions@v3
+        with:
+          cli-version: "3.28.0"
+          use-oidc: true
+      - name: Check role selection and recover
+        run: |
+          set -euo pipefail
+          if msg=$(SNOWFLAKE_ROLE=A41_P22_MISSING_ROLE snow connection test -x 2>&1); then
+            echo "Invalid role did not block login"
+          elif grep -Eiq 'not granted|role.*(exist|authorized|invalid)|requested role' <<<"$msg"; then
+            echo "Invalid role rejected"
+          else
+            echo "Login attempt inconclusive"
+          fi
+          unset msg
+          snow connection test -x >/dev/null
+          python3 -c 'from yaml import SafeLoader' || python3 -m pip install --quiet --disable-pip-version-check PyYAML==6.0.3
+          GITHUB_HEAD_REF=feature/refunds-p22 python3 ci/check.py route
+      - name: Assert CI cannot write to DEV
+        run: |
+          set -euo pipefail
+          if msg=$(snow sql -x -q 'CREATE TABLE A41_P22_DB.DEV_P22.A41_P22_DENY_CHECK(test_value integer)' 2>&1); then
+            echo "Unexpected CREATE"
+            exit 1
+          fi
+          grep -Eiq 'insufficient privileges|not authorized' <<<"$msg"
+          echo "CREATE in DEV denied"
