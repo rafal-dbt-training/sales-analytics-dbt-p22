@@ -1,0 +1,10 @@
+version: 2
+models:
+  - name: int_payments
+    columns:
+      - name: order_id
+        data_tests: [not_null, unique]
+  - name: int_refunds
+    columns:
+      - name: order_id
+        data_tests: [not_null, unique]

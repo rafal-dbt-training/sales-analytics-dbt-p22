@@ -1,0 +1,7 @@
+version: 2
+models:
+  - name: mart_net_by_region
+    description: One row per original order month and customer region for eligible orders.
+    columns:
+      - name: net
+        description: SUCCESS payments less APPROVED refunds, counting missing amounts as zero and attributing later refunds to the order month.
