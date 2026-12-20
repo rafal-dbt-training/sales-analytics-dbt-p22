@@ -1,0 +1,85 @@
+name: dbt PR CI
+
+on:
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: dbt-ci-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: dbt-ci
+    runs-on: ubuntu-latest
+    environment: ci
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_ROLE: TRAINING_CI_ROLE_${{ vars.PARTICIPANT_ID }}
+      SNOWFLAKE_WAREHOUSE: A41_P22_WH
+      SNOWFLAKE_DATABASE: A41_P22_DB
+      SNOWFLAKE_SCHEMA: CI_${{ vars.PARTICIPANT_ID }}
+      PARTICIPANT_ID: ${{ vars.PARTICIPANT_ID }}
+      DBT_OBJECT: A41_P22_DB.CI_${{ vars.PARTICIPANT_ID }}.SALES_ANALYTICS_CI
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      PR_BASE: ${{ github.event.pull_request.base.sha }}
+      PR_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+
+    steps:
+      - name: Check out proposed merge
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Check branch and revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/revision.sh
+
+      - name: Install Snowflake CLI and sign in
+        uses: snowflakedb/snowflake-actions@v3
+        with:
+          cli-version: "3.28.0"
+          use-oidc: true
+
+      - name: Confirm CI session
+        run: |
+          set -euo pipefail
+          snow connection test -x
+          python3 -c 'from yaml import SafeLoader' || python3 -m pip install --quiet --disable-pip-version-check PyYAML==6.0.3
+          python3 ci/check.py route
+
+      - name: Deploy CI project
+        run: |
+          set -euo pipefail
+          snow dbt deploy "$DBT_OBJECT" --source . --default-target ci --dbt-version 1.12.3 -x
+
+      - name: Build and test CI
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+          snow dbt execute -x "$DBT_OBJECT" build --target ci
+          } 2>&1 | tee "$RUNNER_TEMP/a4-build.log"
+
+      - name: Refresh Snowflake sign-in
+        uses: snowflakedb/snowflake-actions@v3
+        with:
+          cli-version: "3.28.0"
+          use-oidc: true
+
+      - name: Verify Build, required tests and KPI
+        run: bash ci/verify_release_gate.sh "$DBT_OBJECT" ci
+
+      - name: Confirm current PR revision pr=${{ github.event.pull_request.number }} base=${{ github.event.pull_request.base.sha }} head=${{ github.event.pull_request.head.sha }} run=${{ github.run_id }}/${{ github.run_attempt }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/revision.sh
