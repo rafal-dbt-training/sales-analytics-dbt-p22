@@ -146,12 +146,12 @@ def files():
 
 def route():
     expected = {"SIGNED_IN_USER": user, "ACTIVE_ROLE": role, "ACTIVE_SCHEMA": schema,
-                "ACTIVE_DATABASE": "TRAINING_DB", "ACTIVE_WAREHOUSE": "TRAINING_WH"}
+                "ACTIVE_DATABASE": "A41_P22_DB", "ACTIVE_WAREHOUSE": "A41_P22_WH"}
     expected["ACCOUNT_KEY"] = env["SNOWFLAKE_ACCOUNT"].upper()
     require(re.fullmatch(r"[A-Z0-9_]+-[A-Z0-9_-]+", expected["ACCOUNT_KEY"]), "Check account identifier")
     require(env["SNOWFLAKE_ROLE"] == role and env["SNOWFLAKE_SCHEMA"] == schema
-            and env["SNOWFLAKE_WAREHOUSE"] == "TRAINING_WH"
-            and env["SNOWFLAKE_DATABASE"] == "TRAINING_DB"
+            and env["SNOWFLAKE_WAREHOUSE"] == "A41_P22_WH"
+            and env["SNOWFLAKE_DATABASE"] == "A41_P22_DB"
             and env["DBT_OBJECT"] == obj, "Check job routing")
     files()
     rows = result("-q", "SELECT CURRENT_USER() AS SIGNED_IN_USER, CURRENT_ROLE() AS ACTIVE_ROLE, "
@@ -159,7 +159,7 @@ def route():
                   "CURRENT_WAREHOUSE() AS ACTIVE_WAREHOUSE, "
                   "UPPER(CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME()) AS ACCOUNT_KEY")
     require(rows == [expected], "Unexpected Snowflake identity or session context")
-    print("Session verified:", user, role, schema, "TRAINING_DB TRAINING_WH")
+    print("Session verified:", user, role, schema, "A41_P22_DB A41_P22_WH")
 
 
 def clean(text):
@@ -194,10 +194,10 @@ def verify(text, build=False):
         require(fields["WARN"] == 2 and sorted(warn_names) == warnings,
                 "Expected only the two known RAW warnings")
         for model in models:
-            pattern = (r"\b\d+ of \d+ OK created (?:sql )?\w+ model (?:TRAINING_DB\.)?" +
+            pattern = (r"\b\d+ of \d+ OK created (?:sql )?\w+ model (?:A41_P22_DB\.)?" +
                        re.escape(schema + "." + model) + r"(?=\s|\.{2}|$)")
             require(len(re.findall(pattern, text, re.I)) == 1, "Expected one Build result for " + model)
-        seed = (r"\b\d+ of \d+ OK loaded seed file (?:TRAINING_DB\.)?" +
+        seed = (r"\b\d+ of \d+ OK loaded seed file (?:A41_P22_DB\.)?" +
                 re.escape(schema + ".region_targets") + r"(?=\s|\.{2}|$)")
         require(len(re.findall(seed, text, re.I)) == 1, "Expected one load of region_targets")
         require(len(tests) == len(set(tests)) and fields["PASS"] == len(models) + 1 + len(tests),
@@ -234,7 +234,7 @@ if __name__ == "__main__":
     require(re.fullmatch(r"P22", pid), "Unknown ID")
     schema = "CI_" + pid
     role, user = "TRAINING_CI_ROLE_" + pid, "TRAINING_CI_USER_" + pid
-    obj = "TRAINING_DB." + schema + ".SALES_ANALYTICS_CI"
+    obj = "A41_P22_DB." + schema + ".SALES_ANALYTICS_CI"
     branch = env["GITHUB_HEAD_REF"]
     require(branch in ("feature/sales-" + pid.lower(), "feature/refunds-" + pid.lower()),
             "Unexpected branch")
