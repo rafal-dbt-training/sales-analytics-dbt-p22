@@ -1,0 +1,66 @@
+name: A4.1 identity
+'on':
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  ci-identity:
+    name: ci-identity
+    runs-on: ubuntu-latest
+    environment: ci
+    timeout-minutes: 10
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ vars.SNOWFLAKE_ACCOUNT }}
+      PARTICIPANT_ID: ${{ vars.PARTICIPANT_ID }}
+      SNOWFLAKE_ROLE: TRAINING_CI_ROLE_${{ vars.PARTICIPANT_ID }}
+      SNOWFLAKE_WAREHOUSE: TRAINING_WH
+      SNOWFLAKE_DATABASE: TRAINING_DB
+      SNOWFLAKE_SCHEMA: CI_${{ vars.PARTICIPANT_ID }}
+    steps:
+      - name: Check assignment
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/heads/main" ]]
+          [[ "$PARTICIPANT_ID" =~ ^P22$ ]]
+          [[ "${GITHUB_REPOSITORY#*/}" == "sales-analytics-dbt-${PARTICIPANT_ID,,}" ]]
+          [[ "$SNOWFLAKE_ACCOUNT" =~ ^[a-zA-Z0-9_]+-[a-zA-Z0-9_-]+$ ]]
+      - name: Install Snowflake CLI
+        uses: snowflakedb/snowflake-actions@v3
+        with:
+          cli-version: "3.28.0"
+          use-oidc: true
+      - name: Test connection
+        run: snow connection test -x
+      - name: Who am I
+        shell: bash
+        run: |
+          set -euo pipefail
+          sql=$(cat <<'SQL'
+          EXECUTE IMMEDIATE $$
+          DECLARE
+            mismatch EXCEPTION (-20004, 'Unexpected identity or target');
+          BEGIN
+            IF (COALESCE(CURRENT_USER(),'') <> 'TRAINING_CI_USER_IDTOKEN'
+             OR COALESCE(CURRENT_ROLE(),'') <> 'TRAINING_CI_ROLE_IDTOKEN'
+             OR COALESCE(CURRENT_WAREHOUSE(),'') <> 'TRAINING_WH'
+             OR COALESCE(CURRENT_DATABASE(),'') <> 'TRAINING_DB'
+             OR COALESCE(CURRENT_SCHEMA(),'') <> 'CI_IDTOKEN'
+             OR UPPER(CURRENT_ORGANIZATION_NAME() || '-' || CURRENT_ACCOUNT_NAME()) <> UPPER('ACCOUNTIDENTIFIER')) THEN
+              RAISE mismatch;
+            END IF;
+            RETURN CURRENT_USER() || ' / ' || CURRENT_ROLE() || ' / ' || CURRENT_WAREHOUSE()
+                || ' / ' || CURRENT_DATABASE() || '.' || CURRENT_SCHEMA();
+          END;
+          $$;
+          SQL
+          )
+          sql="${sql//IDTOKEN/$PARTICIPANT_ID}"
+          snow sql -x -q "${sql//ACCOUNTIDENTIFIER/$SNOWFLAKE_ACCOUNT}"
+          snow sql -x -q "SELECT (SELECT COUNT(*) FROM RAW.RAW_CUSTOMERS) AS customers,
+            (SELECT COUNT(*) FROM RAW.RAW_ORDERS) AS orders_loaded,
+            (SELECT COUNT(*) FROM RAW.RAW_PAYMENTS) AS payments,
+            (SELECT COUNT(*) FROM RAW.RAW_REFUNDS) AS refunds"
